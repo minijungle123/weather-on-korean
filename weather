@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>기상청 최신 실측 데이터 지도</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    
+    <style>
+        body { font-family: 'Pretendard', 'Malgun Gothic', sans-serif; margin: 0; padding: 0; }
+        #header { padding: 12px; background-color: #1e272e; color: white; text-align: center; }
+        #header h1 { margin: 0; font-size: 18px; }
+        #map { width: 100%; height: calc(100vh - 60px); min-height: 600px; }
+        
+        /* 도시 라벨 */
+        .city-label {
+            background: rgba(255, 255, 255, 0.9) !important;
+            border: 1px solid #34495e !important;
+            font-weight: bold; font-size: 12px; color: #2c3e50;
+            border-radius: 4px; padding: 2px 5px; box-shadow: 1px 1px 3px rgba(0,0,0,0.2);
+        }
+
+        /* 날씨 애니메이션 마커 */
+        .custom-marker {
+            position: relative; background: white;
+            border: 2px solid #3498db; border-radius: 50%;
+            width: 44px; height: 44px; display: flex; justify-content: center; align-items: center;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.3); overflow: hidden;
+        }
+        .center-dot { width: 6px; height: 6px; background-color: #e74c3c; border-radius: 50%; z-index: 10; }
+
+        @keyframes rain { 0% { transform: translateY(-20px); opacity: 0; } 50% { opacity: 1; } 100% { transform: translateY(20px); opacity: 0; } }
+        .rain { position: absolute; background-color: #3498db; width: 2px; height: 8px; animation: rain 0.6s linear infinite; }
+        
+        @keyframes wind { 0% { transform: translateX(-25px); opacity: 0; } 100% { transform: translateX(25px); opacity: 0; } }
+        .wind { position: absolute; background-color: #95a5a6; height: 2px; animation: wind 0.5s linear infinite; }
+
+        /* 상세 데이터 팝업 */
+        .popup-box { width: 280px; max-height: 350px; overflow-y: auto; font-size: 11px; }
+        .popup-table { width: 100%; border-collapse: collapse; margin-top: 5px; }
+        .popup-table th { background: #f8f9fa; border: 1px solid #ddd; padding: 4px; text-align: left; }
+        .popup-table td { border: 1px solid #ddd; padding: 4px; text-align: right; font-weight: bold; }
+        .cat-title { background: #34495e; color: white; padding: 3px 8px; margin-top: 8px; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div id="header">
+    <h1 id="date-display">전국 주요 지점 최신 기상 정보 (로딩 중...)</h1>
+</div>
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script>
+    const map = L.map('map').setView([36.3, 127.8], 7);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    const API_KEY = '9bfdd8ddb2a9217e597adb21ab7597189c2cd861ae7ff0a432f4a843b5ddc645';
+
+    // 15개 지점 정보
+    const stations = [
+        {id:108, name:"서울", lat:37.5714, lon:126.9658}, {id:112, name:"인천", lat:37.4777, lon:126.6249},
+        {id:101, name:"춘천", lat:37.9026, lon:127.7357}, {id:105, name:"강릉", lat:37.7515, lon:128.8910},
+        {id:114, name:"원주", lat:37.3375, lon:127.9466}, {id:131, name:"청주", lat:36.6392, lon:127.4407},
+        {id:133, name:"대전", lat:36.3720, lon:127.3700}, {id:136, name:"안동", lat:36.5729, lon:128.7073},
+        {id:143, name:"대구", lat:35.8279, lon:128.6190}, {id:146, name:"전주", lat:35.8409, lon:127.1143},
+        {id:156, name:"광주", lat:35.1729, lon:126.8916}, {id:159, name:"부산", lat:35.1047, lon:129.0320},
+        {id:165, name:"목포", lat:34.8172, lon:126.3812}, {id:168, name:"여수", lat:34.7393, lon:127.7406},
+        {id:184, name:"제주", lat:33.5141, lon:126.5297}
+    ];
+
+    // 어제 날짜 계산 (YYYYMMDD 형식)
+    const getYesterday = () => {
+        const d = new Date();
+        d.setDate(d.getDate() - 1);
+        return d.toISOString().slice(0, 10).replace(/-/g, "");
+    };
+
+    const targetDate = getYesterday();
+    document.getElementById('date-display').innerText = `전국 주요 지점 기상 정보 (관측일: ${targetDate})`;
+
+    const val = (v, u="") => (v && v !== "") ? v + u : "-";
+
+    async function fetchLatestData() {
+        for (const st of stations) {
+            const url = `https://apis.data.go.kr/1360000/AsosDalyInfoService/getWthrDataList?serviceKey=${API_KEY}&numOfRows=1&pageNo=1&dataType=JSON&dataCd=ASOS&dateCd=DAY&startDt=${targetDate}&endDt=${targetDate}&stnIds=${st.id}`;
+
+            try {
+                const response = await fetch(url);
+                const json = await response.json();
+                
+                if (!json.response.body.items) continue;
+                const d = json.response.body.items.item[0];
+
+                let anims = '';
+                if (parseFloat(d.sumRn || 0) > 0) anims += '<div class="rain" style="left:12px"></div><div class="rain" style="left:28px; animation-delay:0.3s"></div>';
+                if (parseFloat(d.maxWs || 0) >= 5.0) anims += '<div class="wind" style="top:18px; width:20px"></div><div class="wind" style="top:28px; width:15px; animation-delay:0.2s"></div>';
+
+                const popupHtml = `
+                    <div class="popup-box">
+                        <strong style="font-size:14px;">📍 ${st.name} 관측소 (${targetDate})</strong>
+                        <div class="cat-title">기온 및 습도</div>
+                        <table class="popup-table">
+                            <tr><th>평균/최고/최저</th><td>${val(d.avgTa)} / ${val(d.maxTa)} / ${val(d.minTa)} ℃</td></tr>
+                            <tr><th>평균/최소 습도</th><td>${val(d.avgRhm)} / ${val(d.minRhm)} %</td></tr>
+                        </table>
+                        <div class="cat-title">강수 및 바람</div>
+                        <table class="popup-table">
+                            <tr><th>일강수량/적설</th><td>${val(d.sumRn, "mm")} / ${val(d.ddMes, "cm")}</td></tr>
+                            <tr><th>평균/최대 풍속</th><td>${val(d.avgWs)} / ${val(d.maxWs)} m/s</td></tr>
+                        </table>
+                        <div class="cat-title">기타 관측값</div>
+                        <table class="popup-table">
+                            <tr><th>해면기압</th><td>${val(d.avgPs)} hPa</td></tr>
+                            <tr><th>지면온도</th><td>${val(d.avgTs)} ℃</td></tr>
+                            <tr><th>일조시간</th><td>${val(d.sumSsHr)} hr</td></tr>
+                        </table>
+                    </div>
+                `;
+
+                L.marker([st.lat, st.lon], {
+                    icon: L.divIcon({
+                        html: `<div class="custom-marker"><div class="center-dot"></div>${anims}</div>`,
+                        className: '', iconSize: [44, 44], iconAnchor: [22, 22]
+                    })
+                })
+                .addTo(map)
+                .bindTooltip(st.name, { permanent: true, direction: 'bottom', className: 'city-label', offset: [0, 10] })
+                .bindPopup(popupHtml);
+
+            } catch (e) {
+                console.error(st.name + " 통신 실패");
+            }
+        }
+    }
+
+    fetchLatestData();
+</script>
+
+</body>
+</html>
